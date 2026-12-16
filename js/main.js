@@ -55,8 +55,26 @@ window.onload = function () {
 
     // Color picker sync + save to file on every change
     highlightColor.addEventListener('input', function () {
-        colorHex.innerText = highlightColor.value;
+        colorHex.value = highlightColor.value;
         saveColorToFile(highlightColor.value);
+    });
+
+    // Allow typing/pasting hex color directly
+    colorHex.addEventListener('input', function () {
+        var val = colorHex.value.trim();
+        if (val && val[0] !== '#') {
+            val = '#' + val;
+        }
+        if (/^#[0-9a-fA-F]{6}$/.test(val)) {
+            var normalized = val.toLowerCase();
+            highlightColor.value = normalized;
+            localStorage.setItem('whisperauto_color', normalized);
+            saveColorToFile(normalized);
+        }
+    });
+
+    colorHex.addEventListener('blur', function () {
+        colorHex.value = highlightColor.value;
     });
 };
 
@@ -70,7 +88,7 @@ function loadColorFromFile() {
                 var data = JSON.parse(raw);
                 if (data.color) {
                     highlightColor.value = data.color;
-                    colorHex.innerText = data.color;
+                    colorHex.value = data.color;
                     console.log('[WhisperAuto] Loaded color: ' + data.color);
                     return data.color;
                 }
@@ -109,7 +127,7 @@ function loadSettings() {
         var savedColor = localStorage.getItem('whisperauto_color');
         if (savedColor) {
             highlightColor.value = savedColor;
-            colorHex.innerText = savedColor;
+            colorHex.value = savedColor;
         }
     }
 }

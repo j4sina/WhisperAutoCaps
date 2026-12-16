@@ -5,62 +5,95 @@ import argparse
 
 def create_srt(segments, srt_path, max_words=0, highlight_color=None):
     def format_time(seconds):
-        hours = int(seconds // 3600)
-        minutes = int((seconds % 3600) // 60)
-        secs = int(seconds % 60)
-        mills = int((seconds - int(seconds)) * 1000)
+        total_ms = max(0, round(seconds * 1000))
+        hours, rem = divmod(total_ms, 3600_000)
+        minutes, rem = divmod(rem, 60_000)
+        secs, mills = divmod(rem, 1000)
         return f"{hours:02d}:{minutes:02d}:{secs:02d},{mills:03d}"
 
-    with open(srt_path, 'w', encoding='utf-8') as f:
-        srt_index = 1
-        for segment in segments:
-            if 'words' not in segment:
-                # Fallback to standard behavior if no words
-                start = format_time(segment['start'])
-                end = format_time(segment['end'])
-                text = segment['text'].strip()
-                f.write(f"{srt_index}\n{start} --> {end}\n{text}\n\n")
-                srt_index += 1
+    entries = []
+
+    for segment in segments:
+        if 'words' not in segment:
+            entries.append({
+                'start': float(segment['start']),
+                'end': float(segment['end']),
+                'text': segment['text'].strip(),
+            })
+            continue
+
+        words = segment['words']
+
+        # Chunk words based on max_words
+        chunks = []
+        if max_words > 0:
+            for i in range(0, len(words), max_words):
+                chunks.append(words[i:i + max_words])
+        else:
+            chunks = [words]
+
+        for chunk in chunks:
+            if not chunk:
                 continue
 
-            words = segment['words']
-            
-            # Chunk words based on max_words
-            chunks = []
-            if max_words > 0:
-                for i in range(0, len(words), max_words):
-                    chunks.append(words[i:i + max_words])
+            if highlight_color:
+                # Output a separate SRT block for every word in the chunk
+                for i, target_word in enumerate(chunk):
+                    line_parts = []
+                    for j, w in enumerate(chunk):
+                        word_text = w['word'].strip()
+                        if j == i:
+                            line_parts.append(f'<font color="{highlight_color}">{word_text}</font>')
+                        else:
+                            line_parts.append(word_text)
+
+                    entries.append({
+                        'start': float(target_word['start']),
+                        'end': float(target_word['end']),
+                        'text': " ".join(line_parts),
+                    })
             else:
-                chunks = [words]
-            
-            for chunk in chunks:
-                if not chunk: continue
-                
-                if highlight_color:
-                    # Output a separate SRT block for every word in the chunk
-                    for i, target_word in enumerate(chunk):
-                        start = format_time(target_word['start'])
-                        end = format_time(target_word['end'])
-                        
-                        # Build the line text with HTML formatting
-                        line_parts = []
-                        for j, w in enumerate(chunk):
-                            word_text = w['word'].strip()
-                            if j == i:
-                                line_parts.append(f'<font color="{highlight_color}">{word_text}</font>')
-                            else:
-                                line_parts.append(word_text)
-                        
-                        line_text = " ".join(line_parts)
-                        f.write(f"{srt_index}\n{start} --> {end}\n{line_text}\n\n")
-                        srt_index += 1
-                else:
-                    # Output one block for the entire chunk
-                    start = format_time(chunk[0]['start'])
-                    end = format_time(chunk[-1]['end'])
-                    line_text = " ".join(w['word'].strip() for w in chunk)
-                    f.write(f"{srt_index}\n{start} --> {end}\n{line_text}\n\n")
-                    srt_index += 1
+                entries.append({
+                    'start': float(chunk[0]['start']),
+                    'end': float(chunk[-1]['end']),
+                    'text': " ".join(w['word'].strip() for w in chunk),
+                })
+
+    # Split blocks that share the same or inverted start timestamp
+    i = 0
+    while i < len(entries):
+        entries[i]['end'] = max(entries[i]['end'], entries[i]['start'])
+        j = i + 1
+        while j < len(entries) and entries[j]['start'] <= entries[i]['start']:
+            entries[j]['end'] = max(entries[j]['end'], entries[j]['start'])
+            j += 1
+
+        if j - i > 1:
+            span_start = entries[i]['start']
+            span_end = max(e['end'] for e in entries[i:j])
+            if span_end <= span_start:
+                span_end = span_start + 0.2 * (j - i)
+            step = (span_end - span_start) / (j - i)
+            for k in range(i, j):
+                entries[k]['start'] = span_start + (k - i) * step
+                entries[k]['end'] = span_start + (k - i + 1) * step
+        i = j
+
+    # Trim overlapping end timestamps so Premiere never stacks simultaneous captions
+    for i in range(len(entries) - 1):
+        if entries[i]['end'] > entries[i + 1]['start']:
+            entries[i]['end'] = entries[i + 1]['start']
+        if entries[i]['end'] <= entries[i]['start']:
+            entries[i]['end'] = entries[i]['start'] + 0.04
+            if entries[i + 1]['start'] < entries[i]['end']:
+                entries[i + 1]['start'] = entries[i]['end']
+                entries[i + 1]['end'] = max(entries[i + 1]['end'], entries[i + 1]['start'] + 0.04)
+
+    with open(srt_path, 'w', encoding='utf-8') as f:
+        for idx, entry in enumerate(entries, start=1):
+            start = format_time(entry['start'])
+            end = format_time(entry['end'])
+            f.write(f"{idx}\n{start} --> {end}\n{entry['text']}\n\n")
 
 def main():
     parser = argparse.ArgumentParser(description="Transcribe audio using Whisper")
@@ -83,7 +116,7 @@ def main():
         model = whisper.load_model(args.model)
         
         print("Transcribing...")
-        transcribe_args = {"fp16": False} # fp16 false avoids warnings on CPU
+        transcribe_args = {"fp16": False, "condition_on_previous_text": False} # fp16 false avoids warnings on CPU
         if args.language:
             transcribe_args["language"] = args.language
             
